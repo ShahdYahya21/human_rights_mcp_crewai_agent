@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import random
 import re
 import time
 from dataclasses import dataclass
@@ -16,19 +17,13 @@ import pandas as pd
 import requests
 from bs4 import BeautifulSoup
 
-# Optional .env loading
 try:
     from dotenv import load_dotenv
 except Exception:
     load_dotenv = None
 
 
-# ----------------------------
-# Environment / small helpers
-# ----------------------------
-
 def load_env() -> None:
-    """Load env vars from common .env locations if python-dotenv exists."""
     if load_dotenv is None:
         return
     here = Path(__file__).resolve().parent
@@ -61,7 +56,6 @@ def load_json(path: str) -> Any:
 
 
 def canonicalize_url(url: str) -> str:
-    """Normalize URLs so evaluation doesn't fail on tiny differences."""
     try:
         p = urlparse(url.strip())
         scheme = "https"
@@ -75,10 +69,6 @@ def canonicalize_url(url: str) -> str:
     except Exception:
         return url.strip()
 
-
-# ----------------------------
-# Scraping / cleaning
-# ----------------------------
 
 NOISE_PATTERNS = [
     "This site was archived on 2023-02-01 and is no longer receiving updates",
@@ -203,10 +193,6 @@ def build_corpus(docs, max_words=400, overlap=80):
     return corpus
 
 
-# ----------------------------
-# Embeddings + FAISS
-# ----------------------------
-
 def embed_and_index(corpus, out_dir: str, model_name: str):
     from sentence_transformers import SentenceTransformer
     import faiss
@@ -234,10 +220,6 @@ def embed_and_index(corpus, out_dir: str, model_name: str):
     print("[OK] index saved to", os.path.join(out_dir, "index.faiss"))
 
 
-# ----------------------------
-# Cached runtime state (FAST)
-# ----------------------------
-
 @dataclass
 class LoadedStore:
     corpus: List[Dict[str, Any]]
@@ -254,7 +236,6 @@ def _abs_out_dir(out_dir: str) -> str:
 
 
 def load_store(out_dir: str) -> LoadedStore:
-    """Load FAISS index + corpus + embedding model, cached per out_dir."""
     import faiss
     from sentence_transformers import SentenceTransformer
 
@@ -280,10 +261,6 @@ def load_store(out_dir: str) -> LoadedStore:
     _STORE_CACHE[out_abs] = store
     return store
 
-
-# ----------------------------
-# Retrieval + helpers
-# ----------------------------
 
 def infer_must_title(question: str) -> str:
     q = question.lower()
@@ -312,7 +289,6 @@ def filter_by_title(results: List[Dict[str, Any]], must_title: str) -> List[Dict
 
 
 def prefer_title_rerank(results: List[Dict[str, Any]], prefer_title: str) -> List[Dict[str, Any]]:
-    """Stable rerank: keep similarity but bubble preferred-title matches first."""
     if not prefer_title:
         return results
     key = prefer_title.lower().strip()
@@ -367,7 +343,6 @@ def _tokenize(s: str) -> List[str]:
 
 
 def lexical_score(query: str, title: str, text: str) -> float:
-    """Cheap lexical scoring to help when embeddings miss."""
     q = (query or "").lower()
     t = (title or "").lower()
     x = (text or "").lower()
@@ -378,10 +353,7 @@ def lexical_score(query: str, title: str, text: str) -> float:
         s += 2.0 * t.count(tok)
         s += 1.0 * x.count(tok)
 
-    # Extra boosts for common high-value patterns
     if "freedom of expression" in q:
-        if "universal declaration of human rights" in t:
-            s += 80.0
         if "international covenant on civil and political rights" in t:
             s += 60.0
         if "everyone has the right to freedom of opinion and expression" in x:
@@ -398,7 +370,6 @@ def lexical_score(query: str, title: str, text: str) -> float:
 
 
 def keyword_fallback_retrieve(query: str, out_dir: str, k: int = 40) -> List[Dict[str, Any]]:
-    """Fallback search across corpus when FAISS misses the right doc."""
     store = load_store(out_dir)
     scored = []
     for item in store.corpus:
@@ -448,8 +419,6 @@ def retrieve(
         title = item.get("title", "")
         text = item.get("text", "")
         kw = lexical_score(query, title=title, text=text)
-
-        # hybrid: similarity + small lexical factor
         combined = sim + 0.02 * kw
 
         raw.append({
@@ -464,7 +433,6 @@ def retrieve(
 
     filtered = filter_by_title(raw, must_title) if must_title else raw
 
-    # If the top candidates do not even mention any key words, do fallback merge
     top_text = " ".join([r.get("text", "").lower() for r in filtered[:10]])
     toks = _tokenize(query)
     misses = sum(1 for t in toks[:6] if t not in top_text)
@@ -483,7 +451,6 @@ def retrieve(
 
     merged.sort(key=lambda r: r.get("score_combined", 0.0), reverse=True)
 
-    # Apply prefer_title AFTER merge
     reranked = prefer_title_rerank(merged, prefer_title) if prefer_title else merged
 
     out = reranked[:k]
@@ -493,15 +460,11 @@ def retrieve(
     return out
 
 
-# ----------------------------
-# Prompting + LLM
-# ----------------------------
-
-def build_context(chunks, max_chars=7000):
+def build_context(chunks, max_chars=6500):
     parts = []
     total = 0
     for c in chunks:
-        snippet = f"[{c['title']} | {c['url']}]\n{c['text']}\n\n"
+        snippet = f"[TITLE] {c.get('title','')}\n[URL] {c.get('url','')}\n[TEXT]\n{c.get('text','')}\n\n"
         if total + len(snippet) > max_chars:
             break
         parts.append(snippet)
@@ -509,32 +472,46 @@ def build_context(chunks, max_chars=7000):
     return "".join(parts)
 
 
-def make_prompt(question, retrieved_chunks):
+def _guess_article_from_sources(chunks: List[Dict[str, Any]]) -> Optional[str]:
+    for c in chunks:
+        t = (c.get("text") or "").lower()
+        m = re.search(r"\barticle\s*(\d{1,3})\b", t)
+        if m:
+            return m.group(1)
+    return None
+
+
+def make_prompt(question: str, retrieved_chunks: List[Dict[str, Any]]) -> str:
     context = build_context(retrieved_chunks)
     return f"""
 You are a precise legal assistant specialized in international human rights law.
 
-Use ONLY the context below to answer the question.
-- If the answer is not clearly supported by the context, say: "Not sure based on the provided context."
-- Do not add outside knowledge.
-- Keep the answer short and direct.
-- Cite the instrument name and (if possible) the article number if present in the context.
+You MUST use ONLY the context below.
+Return STRICT JSON only, with exactly:
+{{
+  "answer": "short answer in 3-6 sentences",
+  "citations": [{{"title":"...","url":"...","article":"..."}}]
+}}
 
-Context:
+Rules:
+- Answer must directly address the QUESTION.
+- Do NOT paste long treaty text. Paraphrase.
+- If the answer is not supported by context, set answer to: "Not sure based on the provided context."
+- Citations: include instrument title + url from the sources; include article number if you can infer it from context.
+
+CONTEXT:
 {context}
 
-Question: {question}
-
-Answer:
+QUESTION: {question}
 """.strip()
 
 
-def call_llm(prompt: str, provider: str, model: str) -> str:
+def call_llm_json(prompt: str, provider: str, model: str) -> Dict[str, Any]:
     try:
         from openai import OpenAI
     except Exception as e:
         print("[LLM ERROR] openai package not installed:", e)
-        return ""
+        return {"answer": "", "citations": []}
 
     base_url = (
         os.environ.get("OPENAI_BASE_URL")
@@ -543,11 +520,14 @@ def call_llm(prompt: str, provider: str, model: str) -> str:
         or ""
     ).strip() or None
 
+    provider = (provider or "").strip().lower()
+    model = (model or "").strip()
+
     if provider == "github_models":
         token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("OPENAI_API_KEY") or "").strip()
         if not token:
             print("[LLM ERROR] Missing env var: GITHUB_TOKEN (or OPENAI_API_KEY fallback)")
-            return ""
+            return {"answer": "", "citations": []}
 
         client = OpenAI(
             api_key=token,
@@ -557,32 +537,66 @@ def call_llm(prompt: str, provider: str, model: str) -> str:
                 "X-GitHub-Api-Version": "2022-11-28",
             },
         )
-
-        # GitHub Models expects "openai/<model>"
         if "/" not in model:
             model = f"openai/{model}"
-
     else:
         token = (os.environ.get("OPENAI_API_KEY") or "").strip()
         if not token:
             print("[LLM ERROR] Missing env var: OPENAI_API_KEY")
-            return ""
+            return {"answer": "", "citations": []}
         client = OpenAI(api_key=token, base_url=base_url)
 
-    try:
-        resp = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": "You are a precise legal assistant specialized in international human rights law."},
-                {"role": "user", "content": prompt},
-            ],
-            temperature=0.2,
-            max_tokens=350,
-        )
-        return (resp.choices[0].message.content or "").strip()
-    except Exception as e:
-        print("[LLM ERROR]", repr(e))
-        return ""
+    max_retries = int(os.environ.get("LLM_MAX_RETRIES", "6"))
+    timeout_s = int(os.environ.get("LLM_TIMEOUT_S", "45"))
+
+    last_err: Optional[Exception] = None
+
+    for attempt in range(max_retries):
+        try:
+            resp = client.chat.completions.create(
+                model=model,
+                messages=[
+                    {"role": "system", "content": "You are a precise legal assistant specialized in international human rights law."},
+                    {"role": "user", "content": prompt},
+                ],
+                temperature=0.0,
+                max_tokens=450,
+                response_format={"type": "json_object"},
+            )
+            text = (resp.choices[0].message.content or "").strip()
+            if not text:
+                return {"answer": "", "citations": []}
+            try:
+                obj = json.loads(text)
+                if not isinstance(obj, dict):
+                    return {"answer": "", "citations": []}
+                obj.setdefault("answer", "")
+                obj.setdefault("citations", [])
+                return obj
+            except Exception:
+                return {"answer": text, "citations": []}
+        except Exception as e:
+            last_err = e
+            msg = str(e).lower()
+            retryable = (
+                "too many requests" in msg
+                or "rate limit" in msg
+                or "timeout" in msg
+                or "temporarily" in msg
+                or "503" in msg
+                or "502" in msg
+                or "connection" in msg
+            )
+            if not retryable or attempt == max_retries - 1:
+                print("[LLM ERROR]", repr(e))
+                return {"answer": "", "citations": []}
+
+            delay = (2 ** attempt) + random.uniform(0, 0.5)
+            time.sleep(delay)
+
+    if last_err:
+        print("[LLM ERROR]", repr(last_err))
+    return {"answer": "", "citations": []}
 
 
 def answer_question(
@@ -595,12 +609,11 @@ def answer_question(
     prefer_title: str = "",
     must_title: str = "",
     article: Optional[int] = None,
-) -> Tuple[str, List[Dict[str, Any]]]:
+) -> Tuple[str, List[Dict[str, Any]], List[Dict[str, Any]]]:
 
     if not must_title:
         must_title = infer_must_title(question)
 
-    # Probe more so article rerank has candidates
     probed = retrieve(
         query=question,
         out_dir=out_dir,
@@ -613,24 +626,35 @@ def answer_question(
     retrieved = filter_for_article(question, probed, want_top=k, article=article)
 
     if not retrieved:
-        return "No results found in the index.", []
+        return "No results found in the index.", [], []
 
     baseline = retrieved[0]["text"]
 
     if not use_llm:
-        return baseline, retrieved
+        return baseline, [], retrieved
 
     prompt = make_prompt(question, retrieved)
-    ans = call_llm(prompt, provider=provider, model=model)
+    out = call_llm_json(prompt, provider=provider, model=model)
+
+    ans = (out.get("answer") or "").strip()
     if not ans:
-        return baseline, retrieved
+        ans = baseline
 
-    return ans, retrieved
+    citations = out.get("citations") or []
+    if not isinstance(citations, list):
+        citations = []
 
+    if not citations:
+        art_guess = _guess_article_from_sources(retrieved)
+        top = retrieved[0]
+        citations = [{
+            "title": top.get("title", ""),
+            "url": top.get("url", ""),
+            "article": art_guess or "",
+        }]
 
-# ----------------------------
-# CLI commands
-# ----------------------------
+    return ans, citations, retrieved
+
 
 def cmd_build(args):
     print("[BUILD] starting")
@@ -650,7 +674,7 @@ def cmd_build(args):
 def cmd_ask(args):
     print("[ASK] starting")
 
-    ans, res = answer_question(
+    ans, cites, res = answer_question(
         question=args.question,
         out_dir=args.out_dir,
         k=args.k,
@@ -664,6 +688,10 @@ def cmd_ask(args):
 
     print("\nANSWER:")
     print(ans)
+
+    print("\nCITATIONS:")
+    for c in cites:
+        print(f"- {c.get('title','')} | {c.get('url','')} | article={c.get('article','')}")
 
     print("\nSOURCES (top-k):")
     for r in res:
@@ -715,10 +743,6 @@ def main():
     args.func(args)
 
 
-# ----------------------------
-# FastMCP tool (cloud)
-# ----------------------------
-
 def create_mcp_app():
     from fastmcp import FastMCP
 
@@ -739,7 +763,7 @@ def create_mcp_app():
         load_env()
         os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
-        ans, res = answer_question(
+        ans, cites, res = answer_question(
             question=question,
             out_dir=out_dir,
             k=k,
@@ -747,10 +771,10 @@ def create_mcp_app():
             provider=provider,
             model=model,
             prefer_title=prefer_title,
-            must_title=must_title,   # auto-inferred inside answer_question if empty
+            must_title=must_title,
             article=article,
         )
-        return {"answer": ans, "sources": res}
+        return {"answer": ans, "citations": cites, "sources": res}
 
     return m
 

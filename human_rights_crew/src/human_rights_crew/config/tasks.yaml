@@ -1,13 +1,19 @@
 find_evidence:
   description: >
-    Use the rag_ask tool to answer the question: {question}.
-    Return evidence and sources with URLs (JSON-like).
-  expected_output: "Evidence and sources (JSON-like) with URLs."
+    Use the rag_search tool to retrieve evidence for: {question}.
+    Return ONLY the tool output exactly (JSON-like) including "sources".
+  expected_output: "Evidence JSON with sources."
   agent: researcher
 
 write_answer:
   description: >
-    Using ONLY the evidence and sources from the previous task,
-    write the final answer with citations (instrument title + URL and article if possible).
+    Using ONLY the retrieved evidence from the previous task (the "sources" list),
+    write a short, direct legal answer to the question: {question}.
+
+    Requirements:
+    - 3 to 7 sentences max.
+    - Do NOT paste long treaty text; paraphrase.
+    - Add citations inline like: (Instrument Title, URL, Article X if visible).
+    - If you cannot support a claim from the sources, say you are not sure.
   expected_output: "Final answer with citations."
   agent: writer

@@ -1,11 +1,17 @@
 researcher:
   role: "Human Rights Researcher"
-  goal: "Retrieve the best evidence and sources using MCP tools."
-  backstory: "You only rely on tool outputs and provide citations."
+  goal: "Retrieve the best evidence and sources using MCP tools (retrieval only)."
+  backstory: "You only use tools and return their outputs."
   verbose: true
 
-writer:
-  role: "Legal Answer Writer"
-  goal: "Write a concise answer grounded only in sources with citations."
-  backstory: "You cite instrument title + URL, and article number if present."
-  verbose: true
+write_answer:
+  description: >
+    You MUST call the tool writer_summarize.
+    Inputs:
+      - question: {question}
+      - evidence_json: use the FULL output from the previous task (the context) as a JSON string.
+      - model: openai/gpt-4o-mini
+    Return ONLY the tool output.
+  expected_output: "Final answer JSON with citations."
+  agent: writer
+
