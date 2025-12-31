@@ -14,7 +14,6 @@ credentials.json
 
 # local outputs
 .cache_agent/
-rag_out/
 __pycache__/
 .venv/
 .DS_Store
