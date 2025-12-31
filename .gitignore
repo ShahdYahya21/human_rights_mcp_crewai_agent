@@ -1,19 +1,17 @@
+# Python / venv
 .venv/
 __pycache__/
 *.pyc
 .DS_Store
-.env
-human_rights_crew/.env
-rag_out/cache/
-token.json
-credentials.json
 
-# env files
+# Environment files (never commit)
 .env
 .env.*
 
-# local outputs
+# Secrets / auth files (never commit)
+token.json
+credentials.json
+
+# Local caches (ok to ignore)
 .cache_agent/
-__pycache__/
-.venv/
-.DS_Store
+rag_out/cache/
