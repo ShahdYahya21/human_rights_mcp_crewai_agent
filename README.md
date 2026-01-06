@@ -77,7 +77,7 @@ So now the agent is not just a script — it’s a **service**.
 
 ## 4) 🌐 MCP Server — `server.py`
 
-This is the “entry point” that runs your agent as a server:
+This is the “entry point” that runs our agent as a server:
 
 - Host: `0.0.0.0`
 - Port: `8001`
@@ -88,7 +88,7 @@ So after run:
 ```bash
 python server.py
 ```
-you have a live MCP server:
+we have a live MCP server:
 
 http://127.0.0.1:8001/mcp
 
@@ -117,8 +117,8 @@ So the UI doesn’t do any RAG/LLM itself — it is just a **client**.
 ___
 
 ### ✅ How it benefits the end user
-- **Get answers fast:** You can ask a question in normal language and get a clear reply quickly.  
-- **Trust what you read:** The assistant shows citations from official treaties and UN documents, so you can double-check the source.  
+- **Get answers fast:** the user can ask a question in normal language and get a clear reply quickly.  
+- **Trust what you read:** The assistant shows citations from official treaties and UN documents, so user can double-check the source.  
 - **Save time reading long documents:** Instead of digging through pages of legal text, it points you to the most relevant part.  
 - **Same format every time:** Results are always organized as **Answer + Citations + Sources**, so it’s easy to follow.  
 - **Great for learning:** Helpful for students, journalists, NGOs, and anyone trying to understand how human rights law applies.  
