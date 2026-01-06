@@ -1,7 +1,5 @@
 # Human Rights Question Answering Assistant (Pattern 1)
 
-You’re building a **Human Rights Question Answering Assistant**.
-
 The assistant answers questions like:
 - “What does ICCPR say about freedom of expression?”
 - “Is censorship allowed under international law?”
